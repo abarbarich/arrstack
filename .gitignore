@@ -1,0 +1,18 @@
+# Local / editor cruft
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+
+# Claude Code working dir
+.claude/
+
+# Local overrides / secrets (never commit real creds)
+*.local
+.env
+arrstack.env
+
+# Test artifacts
+*.log
+/tmp-build/
