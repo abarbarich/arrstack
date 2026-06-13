@@ -28,6 +28,9 @@ else
     || { echo "Failed to load helpers from ${RAW_BASE}/lib/helpers.sh" >&2; exit 1; }
 fi
 
+# Never fail silently — report where we died.
+trap 'rc=$?; [ "$rc" -ne 0 ] && msg_err "arrstack.sh aborted (exit ${rc}) at line ${LINENO}."' ERR
+
 # --------------------------------------------------------------------------- #
 # Defaults (every one overridable via environment)
 # --------------------------------------------------------------------------- #
@@ -146,7 +149,7 @@ interactive_config
 # Resolve CTID, password, template
 # --------------------------------------------------------------------------- #
 [ -n "$CTID" ] || CTID="$(pvesh get /cluster/nextid)"
-[ -n "$CT_PASSWORD" ] || CT_PASSWORD="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+[ -n "$CT_PASSWORD" ] || CT_PASSWORD="$(rand_alnum 16)"
 
 pct status "$CTID" >/dev/null 2>&1 && die "CTID ${CTID} already exists. Set CTID= to choose another."
 

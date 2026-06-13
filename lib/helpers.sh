@@ -60,15 +60,30 @@ fetch() {
   fi
 }
 
-# github_latest_tag <owner/repo> — print the latest non-prerelease release tag.
-# Returns empty (non-fatal) if the API call fails or yields nothing.
-github_latest_tag() {
-  local repo="$1" tag=""
-  if have curl; then
-    tag="$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
-           | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+# rand_alnum [len] — random alphanumeric string. SIGPIPE/pipefail-safe and
+# locale-safe (LC_ALL=C; raw urandom bytes trip "Illegal byte sequence" under
+# UTF-8). Never fails the pipeline (would otherwise nuke the script via set -e).
+rand_alnum() {
+  local len="${1:-16}" raw=""
+  if have openssl; then
+    raw="$(openssl rand -base64 $(( (len + 2) * 2 )) 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9')"
   fi
+  if [ "${#raw}" -lt "$len" ]; then
+    raw="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "$((len * 4))" || true)"
+  fi
+  printf '%s' "${raw:0:$len}"
+}
+
+# github_latest_tag <owner/repo> — print the latest non-prerelease release tag.
+# Always returns 0 (empty output on failure) so it is safe under `set -e`.
+github_latest_tag() {
+  local repo="$1" json="" tag=""
+  have curl || return 0
+  json="$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)"
+  tag="$(printf '%s\n' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  tag="${tag%%$'\n'*}"
   [ -n "$tag" ] && printf '%s\n' "$tag"
+  return 0
 }
 
 # ensure_sysuser <user> [group] [home] — create a no-login system user+group.

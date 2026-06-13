@@ -23,7 +23,7 @@ install_qbittorrent() {
 
   # Generate a random password and the qBittorrent PBKDF2 representation.
   local pass pbkdf2
-  pass="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+  pass="$(rand_alnum 16)"
   pbkdf2="$(python3 - "$pass" <<'PY'
 import base64, hashlib, os, sys
 pw = sys.argv[1].encode()
