@@ -1,199 +1,195 @@
 # ArrStack
 
-**One Proxmox LXC. The whole *arr media stack. No Docker, no per-app container sprawl.**
+**The whole *arr media stack as one Docker Compose project — with a one-command Proxmox installer.**
 
-The popular Proxmox helper scripts spin up a *separate* container for every app —
-Sonarr in one CT, Radarr in another, and so on — burning an IP address and a slice
-of overhead each. ArrStack puts the entire stack in **a single Debian 12 LXC**,
-installed natively as systemd services.
+Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, qBittorrent, FlareSolverr and
+Jellyseerr, wired to a single hardlink-friendly `/data` tree, behind an optional
+reverse proxy, with an optional VPN kill-switch for the torrent client. Run it on
+a fresh Proxmox LXC with one command, or `docker compose up -d` on any Docker host.
+
+---
+
+## Two ways to install
+
+### A) Proxmox VE — one command on the host
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/abarbarich/arrstack/main/arrstack.sh)"
 ```
 
-> Run this **on your Proxmox VE host** (as root). It creates the container, installs
-> everything, and prints the URLs when it's done.
+Run it **on your Proxmox host as root**. It will:
+
+1. create a Debian 12 LXC (unprivileged, `nesting=1` so Docker works),
+2. optionally **format a spare disk as ext4 and bind-mount it** as the media store,
+3. install Docker + the Compose plugin inside the container,
+4. drop the stack in `/opt/arrstack`, generate `.env`, and `docker compose up -d`,
+5. print every app's URL.
+
+With a terminal you get a whiptail menu (resources, network, storage, VPN);
+add `-y` to take defaults from the environment for a fully unattended run.
+
+### B) Any Docker host — plain Compose
+
+```bash
+git clone https://github.com/abarbarich/arrstack.git
+cd arrstack
+cp .env.example .env      # edit PUID/PGID/TZ and DATA_ROOT
+docker compose up -d
+```
 
 ---
 
 ## What it installs
 
-Every app is optional and individually selectable (interactive checklist, or the
-`APPS` env var). Defaults are marked ✓.
+| App | Port | Role |
+|-----------|------:|------|
+| Sonarr | 8989 | TV |
+| Radarr | 7878 | Movies |
+| Lidarr | 8686 | Music |
+| Prowlarr | 9696 | Indexer manager — syncs indexers to the *arr apps |
+| FlareSolverr | 8191 | Solves Cloudflare/JS challenges for some indexers |
+| Bazarr | 6767 | Subtitles |
+| qBittorrent | 8080 | Torrent download client |
+| Jellyseerr | 5055 | Requests (feeds Sonarr/Radarr; talks to Jellyfin/Plex/Emby) |
+| Caddy | 80/443 | Optional reverse proxy for `http://<app>.home` names |
+| gluetun | — | **Optional** VPN sidecar; routes qBittorrent through WireGuard/OpenVPN |
 
-| App | Default | Port | Role |
-|-----------|:---:|------:|------|
-| Sonarr | ✓ | 8989 | TV |
-| Radarr | ✓ | 7878 | Movies |
-| Lidarr | ✓ | 8686 | Music |
-| Prowlarr | ✓ | 9696 | Indexer manager (syncs indexers to the *arr apps) |
-| Jackett | ✓ | 9117 | Indexer proxy |
-| Bazarr | ✓ | 6767 | Subtitles |
-| Jellyseerr | ✓ | 5055 | Requests (Jellyfin/Plex/Emby) |
-| qBittorrent | ✓ | 8080 | Torrent download client |
-| Jellyfin | — | 8096 | Media server (optional) |
-| Plex | — | 32400 | Media server (optional) |
+All apps are official **[LinuxServer.io](https://www.linuxserver.io/)** images
+(Jellyseerr uses the maintained `seerr-team/seerr` image). There is no separate
+media server here — ArrStack is happy to feed an **external Jellyfin/Plex** (see
+the Caddyfile for a `jellyfin.home` example).
 
-All native — the four Servarr apps and Jackett are self-contained .NET, Bazarr runs
-in a Python venv, Jellyseerr is built from source on Node 22, qBittorrent is the
-static `qbittorrent-nox` binary. No Docker layer inside the container.
+> **Replaces Jackett.** Prowlarr is the modern indexer manager and supersedes
+> Jackett for every *arr app, so Jackett is not included.
 
 ---
 
 ## Requirements
 
-- **Proxmox VE 8.x** host (the script uses `pct` / `pveam` / `pvesh`).
-- Internet access from the host and the container.
-- A `debian-12-standard` template (downloaded automatically if missing).
-- Enough RAM for the container — **4 GB recommended** (the Jellyseerr build step is
-  memory-hungry and will OOM below ~3 GB; the default CT gets 4 GB + 2 GB swap).
+- **Docker Engine + Compose v2** (the Proxmox installer sets these up for you).
+- For the Proxmox path: **Proxmox VE 8.x** (uses `pct`/`pveam`/`pvesh`).
+- ~2 GB RAM is plenty (no build steps — everything is a prebuilt image); the
+  Proxmox CT defaults to 4 GB for headroom.
+- Storage on **one filesystem** for the whole `/data` tree, so hardlinks work.
 
 ---
 
-## Configuration
+## Media storage & the `/data` layout
 
-Everything is overridable by environment variable. With a TTY you also get a
-whiptail menu; pipe the script or pass `-y`/`--yes` for a fully non-interactive run.
-
-### Container
-
-| Variable | Default | Notes |
-|---|---|---|
-| `CTID` | next free | Container ID |
-| `CT_HOSTNAME` | `arrstack` | |
-| `CT_CORES` | `4` | |
-| `CT_RAM` | `4096` | MB |
-| `CT_SWAP` | `2048` | MB |
-| `CT_DISK` | `16` | GB (rootfs — keep media on a bind mount, see below) |
-| `CT_BRIDGE` | `vmbr0` | |
-| `CT_STORAGE` | `local-lvm` | rootfs storage pool |
-| `TEMPLATE_STORAGE` | `local` | where the template is stored |
-| `CT_NET` | `dhcp` | or a CIDR, e.g. `192.168.1.50/24` |
-| `CT_GW` | — | gateway for a static IP |
-| `CT_UNPRIVILEGED` | `1` | unprivileged container |
-| `CT_FEATURES` | `nesting=1,keyctl=1` | |
-| `CT_PASSWORD` | random | root password (printed at the end) |
-
-### Stack
-
-| Variable | Default | Notes |
-|---|---|---|
-| `APPS` | core 8 (✓ above) | space-separated list |
-| `ARRSTACK_USER` / `ARRSTACK_GROUP` | `media` | shared service account |
-| `ARRSTACK_DATA` | `/data` | media root inside the CT |
-| `ARRSTACK_GPU` | `0` | `1` = pass host iGPU into the CT (Jellyfin/Plex) |
-| `JELLYSEERR_SLUG` | `seerr-team/seerr` | source repo (see note below) |
-| `JELLYSEERR_REF` | latest release | pin a specific tag |
-| `ARRSTACK_REPO` / `ARRSTACK_BRANCH` | `abarbarich/arrstack` / `main` | where the in-CT installer is fetched from |
-
-### Examples
-
-```bash
-# Minimal: just the core *arr apps + Prowlarr, static IP, no download client
-APPS="sonarr radarr lidarr prowlarr bazarr jellyseerr" \
-CT_NET="192.168.1.50/24" CT_GW="192.168.1.1" \
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abarbarich/arrstack/main/arrstack.sh)" -- --yes
-
-# Everything including Jellyfin with GPU passthrough
-APPS="sonarr radarr lidarr prowlarr jackett bazarr jellyseerr qbittorrent jellyfin" \
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/abarbarich/arrstack/main/arrstack.sh)" -- --gpu --yes
-```
-
----
-
-## Media storage & bind mounts
-
-Inside the CT, ArrStack creates a single-root layout so **hardlinks and atomic
-moves** work between the download client and the *arr libraries (the
-[TRaSH Guides](https://trash-guides.info/) approach):
+Every container sees a single tree so **hardlinks and atomic moves** work between
+the download client and the libraries (the [TRaSH Guides](https://trash-guides.info/)
+layout). Copying is avoided entirely — an import is instant and uses no extra space.
 
 ```
 /data
-├── media/{movies,tv,music}     # *arr libraries
-└── torrents/{movies,tv,music,incomplete}   # qBittorrent
+├── media/{movies,tv,music}                 # Sonarr/Radarr/Lidarr libraries
+└── torrents/{...,incomplete}               # qBittorrent downloads
 ```
 
-Point your real storage at `/data` with a Proxmox bind mount (run on the host):
+`DATA_ROOT` in `.env` points at the host location of this tree.
+
+### Formatting + mounting a disk on Proxmox
+
+`scripts/setup-storage.sh` (run on the **host**) formats a blank disk as ext4,
+adds it to `/etc/fstab` by UUID, and bind-mounts it into the CT — with the right
+ownership for an unprivileged container (in-CT UID `1000` → host `101000`):
 
 ```bash
-pct set <CTID> -mp0 /tank/media,mp=/data/media
+# interactive: lists only SAFE, blank disks (hides the OS disk + mounted/LVM/ZFS)
+scripts/setup-storage.sh --ctid 111
+
+# non-interactive: format a specific disk
+scripts/setup-storage.sh --ctid 111 --disk /dev/sdb -y
+
+# or bind an existing directory instead of formatting anything
+scripts/setup-storage.sh --ctid 111 --existing /tank/media
 ```
 
-For an **unprivileged** CT you'll also need the host directory readable/writable by
-the mapped `media` UID/GID (or set up an idmap). Keeping everything under one
-mountpoint preserves hardlinking.
+It **refuses to touch** the OS disk or anything mounted / part of LVM/ZFS/RAID,
+and requires you to type the device path to confirm the (destructive) format.
 
 ---
 
-## Hardware transcoding (Jellyfin / Plex)
+## VPN for qBittorrent (optional)
 
-If you install a media server and want HW transcoding, the CT needs the host's GPU
-render node. Pass `--gpu` (or `ARRSTACK_GPU=1`) and the script adds, to
-`/etc/pve/lxc/<CTID>.conf`:
+Route **only** qBittorrent through a [gluetun](https://github.com/qdm12/gluetun)
+tunnel. If the VPN drops, gluetun's firewall kills torrent traffic — no leaks —
+while the rest of the stack keeps working on the LAN.
 
-```
-dev0: /dev/dri/renderD128,gid=104
-dev1: /dev/dri/card0,gid=44
-```
+1. Fill the `VPN_*` block in `.env` (provider, WireGuard key, …).
+2. Enable the overlay — either set in `.env`:
+   ```ini
+   COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml
+   ```
+   …or pass both files: `docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d`
+   (the Proxmox installer does this for you with `--vpn`).
+3. Verify your exit IP:
+   ```bash
+   docker exec gluetun wget -qO- https://ipinfo.io/ip
+   ```
 
-…and adds the `jellyfin`/`plex` user to the in-container `render`/`video` groups.
-(GIDs are read from the host at runtime.) NVIDIA passthrough is more involved and is
-out of scope here. **If your Proxmox host can't transcode, skip this** and run your
-media server elsewhere — ArrStack is happy to feed an external Jellyfin/Plex.
+Provider-specific values live in the [gluetun wiki](https://github.com/qdm12/gluetun-wiki).
 
 ---
 
-## After install
+## Configuration (`.env`)
 
-- Credentials (incl. the generated qBittorrent password) are saved in the CT at
-  `/root/arrstack-credentials.txt`:
-  ```bash
-  pct exec <CTID> -- cat /root/arrstack-credentials.txt
-  ```
-- Wire it up: **Prowlarr → Settings → Apps** to push indexers to Sonarr/Radarr/Lidarr;
-  add qBittorrent as the download client in each *arr (host `localhost`, port `8080`);
-  point Bazarr and Jellyseerr at the *arr apps. Everything is on `localhost` inside
-  the one container.
-- Manage services normally: `systemctl status sonarr`, `journalctl -u jellyseerr -f`, etc.
+| Variable | Default | Notes |
+|---|---|---|
+| `PUID` / `PGID` | `1000` | UID/GID that owns the media tree |
+| `UMASK` | `002` | group-writable new files (shared media user) |
+| `TZ` | `Etc/UTC` | IANA timezone, e.g. `Pacific/Auckland` |
+| `DATA_ROOT` | `./data` | host path of the single `/data` tree |
+| `CONFIG_ROOT` | `./config` | where each app stores its config/db |
+| `COMPOSE_FILE` | — | set to enable the VPN overlay (see above) |
+| `VPN_SERVICE_PROVIDER` | `mullvad` | gluetun provider name |
+| `VPN_TYPE` | `wireguard` | `wireguard` or `openvpn` |
+| `WIREGUARD_PRIVATE_KEY` / `WIREGUARD_ADDRESSES` | — | WireGuard creds |
+| `VPN_SERVER_COUNTRIES` | — | optional server pin |
+| `LAN_SUBNET` | `192.168.0.0/16` | lets the LAN reach the WebUI through gluetun |
+
+---
+
+## After install — wire the apps together
+
+The stack is running, but the apps don't know about each other yet. The
+**[step-by-step wiring guide with screenshots is in `docs/SETUP.md`](docs/SETUP.md)** —
+Prowlarr indexers + FlareSolverr, syncing indexers to the *arr apps, adding
+qBittorrent as the download client, root folders, categories, Bazarr and
+Jellyseerr. It's all `localhost`/container-name wiring inside one stack.
 
 ---
 
 ## Updating
 
-- **Servarr apps + Jackett**: built-in updater (Settings → Updates) — they self-update.
-- **qBittorrent / Bazarr / Jellyseerr**: re-run the relevant installer module inside
-  the CT, e.g. `ARRSTACK_APPS=jellyseerr bash /opt/arrstack/install/install.sh`
-  (re-runs base prep + just that app).
-
----
-
-## A note on "Jellyseerr"
-
-Jellyseerr was rebranded to **Seerr** in early 2026 (`fallenbagel/jellyseerr` →
-`seerr-team/seerr`). ArrStack installs the maintained project and falls back to the
-legacy slug if needed (GitHub redirects it anyway). Override with `JELLYSEERR_SLUG` /
-`JELLYSEERR_REF` to pin a specific source or version.
+```bash
+cd /opt/arrstack        # or your clone
+docker compose pull && docker compose up -d
+docker image prune -f   # optional: reclaim old layers
+```
 
 ---
 
 ## Security
 
-These apps have **no authentication on by default** and the WebUIs are reachable on
-your LAN. Don't expose the container to the internet directly — put it behind your
-firewall and reach it over VPN/Tailscale, or front it with an authenticated reverse
-proxy. Set strong WebUI passwords in each app after first login.
+These apps ship with **no authentication** until you set it in each one. Don't
+expose the container to the internet directly — keep it behind your firewall and
+reach it over VPN/Tailscale, or front it with an authenticated reverse proxy. Set
+a WebUI login in each app after first launch.
 
 ---
 
 ## How it works
 
 ```
-arrstack.sh            # runs on the PVE host: creates the LXC, then…
-└── install/install.sh # runs inside the CT: base prep + selected app modules
-    ├── base.sh        #   packages, media user, /data layout
-    ├── servarr.sh     #   generic installer for sonarr/radarr/lidarr/prowlarr
-    └── apps/*.sh      #   jackett, bazarr, jellyseerr, qbittorrent, jellyfin, plex
-lib/helpers.sh         # shared logging / arch detection / download helpers
+arrstack.sh              # PVE host: create LXC, storage, install Docker, deploy
+scripts/setup-storage.sh # PVE host: format ext4 disk + bind-mount into the CT
+docker-compose.yml       # the stack
+docker-compose.vpn.yml   # optional gluetun overlay (routes qBittorrent)
+.env.example             # all configuration
+caddy/Caddyfile          # reverse proxy for *.home names
+docs/SETUP.md            # the app-wiring walkthrough
+lib/helpers.sh           # shared logging / helpers for the host scripts
 ```
 
 ## License

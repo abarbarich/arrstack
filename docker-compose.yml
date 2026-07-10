@@ -1,0 +1,174 @@
+##############################################################################
+# ArrStack — the whole *arr media stack as one Docker Compose project.
+#
+#   cp .env.example .env      # then edit the paths / PUID / TZ
+#   docker compose up -d
+#
+# Every path, UID and timezone is read from .env. The stack uses a single
+# /data tree inside every container so hardlinks + atomic moves work between
+# qBittorrent and the *arr apps (the TRaSH Guides layout).
+#
+# Optional VPN: fill in the VPN_* block in .env and bring the stack up with the
+# gluetun overlay — see docker-compose.vpn.yml and the README.
+##############################################################################
+
+name: arrstack
+
+# Shared LinuxServer.io environment (PUID/PGID/TZ/UMASK) — anchored once, reused.
+x-common-env: &common-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-Etc/UTC}
+  UMASK: ${UMASK:-002}
+
+# Shared restart/logging defaults for every service.
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  # ─── Reverse proxy ──────────────────────────────────────────────────────
+  # Serves friendly http://<app>.home names on the LAN (see caddy/Caddyfile).
+  # Point your local DNS (Pi-hole / router) at this host for the .home names,
+  # or just use http://<host-ip>:<port> and ignore Caddy entirely.
+  caddy:
+    <<: *common
+    image: caddy:2
+    container_name: caddy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [arr]
+
+  # ─── Download client ────────────────────────────────────────────────────
+  qbittorrent:
+    <<: *common
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      <<: *common-env
+      WEBUI_PORT: 8080
+    volumes:
+      - ${CONFIG_ROOT:-./config}/qbittorrent:/config
+      - ${DATA_ROOT:-./data}/torrents:/data/torrents
+    ports:
+      - "8080:8080"       # WebUI
+      - "6881:6881"       # BitTorrent (TCP)
+      - "6881:6881/udp"   # BitTorrent (UDP)
+    networks: [arr]
+
+  # ─── Indexers ───────────────────────────────────────────────────────────
+  prowlarr:
+    <<: *common
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      <<: *common-env
+    volumes:
+      - ${CONFIG_ROOT:-./config}/prowlarr:/config
+    ports:
+      - "9696:9696"
+    networks: [arr]
+
+  # Cloudflare / JS-challenge solver used by some indexers (added as a
+  # FlareSolverr proxy tag in Prowlarr → Indexers).
+  flaresolverr:
+    <<: *common
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      LOG_LEVEL: ${FLARESOLVERR_LOG_LEVEL:-info}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "8191:8191"
+    networks: [arr]
+
+  # ─── The *arr apps ──────────────────────────────────────────────────────
+  # NOTE: sonarr/radarr/lidarr get the WHOLE ${DATA_ROOT} mounted at /data so
+  # imports from /data/torrents into /data/media are hardlinks, not copies.
+  sonarr:
+    <<: *common
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      <<: *common-env
+    volumes:
+      - ${CONFIG_ROOT:-./config}/sonarr:/config
+      - ${DATA_ROOT:-./data}:/data
+    ports:
+      - "8989:8989"
+    networks: [arr]
+
+  radarr:
+    <<: *common
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      <<: *common-env
+    volumes:
+      - ${CONFIG_ROOT:-./config}/radarr:/config
+      - ${DATA_ROOT:-./data}:/data
+    ports:
+      - "7878:7878"
+    networks: [arr]
+
+  lidarr:
+    <<: *common
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    environment:
+      <<: *common-env
+    volumes:
+      - ${CONFIG_ROOT:-./config}/lidarr:/config
+      - ${DATA_ROOT:-./data}:/data
+    ports:
+      - "8686:8686"
+    networks: [arr]
+
+  # Subtitles — only needs to see the finished library, not the downloads.
+  bazarr:
+    <<: *common
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    environment:
+      <<: *common-env
+    volumes:
+      - ${CONFIG_ROOT:-./config}/bazarr:/config
+      - ${DATA_ROOT:-./data}/media:/data/media
+    ports:
+      - "6767:6767"
+    networks: [arr]
+
+  # ─── Requests ───────────────────────────────────────────────────────────
+  # Jellyseerr was rebranded to "Seerr" (seerr-team/seerr) in early 2026.
+  jellyseerr:
+    <<: *common
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: jellyseerr
+    init: true
+    environment:
+      LOG_LEVEL: ${JELLYSEERR_LOG_LEVEL:-info}
+      TZ: ${TZ:-Etc/UTC}
+      PORT: 5055
+    volumes:
+      - ${CONFIG_ROOT:-./config}/jellyseerr:/app/config
+    ports:
+      - "5055:5055"
+    networks: [arr]
+
+networks:
+  arr:
+    name: arr
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,41 @@
+# ArrStack internal reverse proxy.
+#
+# Each site is plain HTTP (the http:// prefix) so Caddy does NOT try to fetch
+# public TLS certs for these internal .home names. Reach them by pointing your
+# LAN DNS (Pi-hole, router, etc.) for *.home at this host's IP. If you'd rather
+# not bother, skip Caddy entirely and use http://<host-ip>:<port>.
+
+http://sonarr.home {
+	reverse_proxy sonarr:8989
+}
+
+http://radarr.home {
+	reverse_proxy radarr:7878
+}
+
+http://lidarr.home {
+	reverse_proxy lidarr:8686
+}
+
+http://prowlarr.home {
+	reverse_proxy prowlarr:9696
+}
+
+http://qbittorrent.home {
+	reverse_proxy qbittorrent:8080
+}
+
+http://bazarr.home {
+	reverse_proxy bazarr:6767
+}
+
+http://jellyseerr.home {
+	reverse_proxy jellyseerr:5055
+}
+
+# Optional: give your media server a clean name too. Jellyfin/Plex usually run
+# OUTSIDE this stack, so forward by IP:port rather than container name.
+# Uncomment and set your server's address:
+# http://jellyfin.home {
+# 	reverse_proxy 192.168.1.10:8096
+# }
