@@ -1,0 +1,60 @@
+##############################################################################
+# ArrStack — optional VPN overlay (gluetun).
+#
+# Routes ONLY qBittorrent through a WireGuard/OpenVPN tunnel. If the tunnel
+# drops, gluetun's built-in firewall kills all torrent traffic (no leaks).
+# The rest of the stack (Sonarr, Radarr, …) keeps talking on the LAN as normal.
+#
+# Enable it by layering this file on top of the base compose file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
+#
+# …or, so `docker compose up -d` alone picks it up, set this in .env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml
+#
+# Fill in the VPN_* block in .env first. See:
+#   https://github.com/qdm12/gluetun-wiki  (provider-specific settings)
+##############################################################################
+
+services:
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER:?set VPN_SERVICE_PROVIDER in .env}
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      # --- WireGuard (VPN_TYPE=wireguard) ---
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      # --- OpenVPN (VPN_TYPE=openvpn) ---
+      OPENVPN_USER: ${OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:-}
+      # --- Server selection (optional) ---
+      SERVER_COUNTRIES: ${VPN_SERVER_COUNTRIES:-}
+      # Allow LAN clients to reach the qBittorrent WebUI through gluetun.
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_SUBNET:-192.168.0.0/16}
+      TZ: ${TZ:-Etc/UTC}
+    # qBittorrent's ports live HERE now, because qbittorrent shares gluetun's
+    # network namespace below.
+    ports:
+      - "8080:8080"       # qBittorrent WebUI
+      - "6881:6881"       # BitTorrent (TCP)
+      - "6881:6881/udp"   # BitTorrent (UDP)
+    networks: [arr]
+
+  qbittorrent:
+    # Share gluetun's network namespace: all qBittorrent traffic goes through
+    # the tunnel. !reset clears the ports/networks inherited from the base file
+    # (a service using network_mode may not declare its own ports or networks).
+    network_mode: "service:gluetun"
+    ports: !reset []
+    networks: !reset null
+    depends_on:
+      gluetun:
+        condition: service_started

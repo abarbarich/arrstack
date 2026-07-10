@@ -13,6 +13,10 @@
 .env
 arrstack.env
 
+# Runtime data created by a local `docker compose up` (kept out of git)
+/config/
+/data/
+
 # Test artifacts
 *.log
 /tmp-build/
