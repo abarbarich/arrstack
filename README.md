@@ -162,11 +162,45 @@ Jellyseerr. It's all `localhost`/container-name wiring inside one stack.
 
 ## Updating
 
+Two things update independently: the **apps** (Docker images) and **ArrStack
+itself** (the compose files / scripts). On Proxmox, `pct enter <ctid>` first.
+
+### Update the apps (the everyday case)
+
 ```bash
-cd /opt/arrstack        # or your clone
-docker compose pull && docker compose up -d
-docker image prune -f   # optional: reclaim old layers
+cd /opt/arrstack
+docker compose pull      # fetch newer images
+docker compose up -d     # recreate only the containers that changed
+docker image prune -f    # optional: reclaim old image layers
 ```
+
+Each app's config/database lives in the `CONFIG_ROOT` volumes, so **nothing is
+lost** on recreate. With Docker the **image is the version** — pulling a newer
+image *is* the update, so ignore the *arr apps' built-in "Updates" screen.
+
+### Update ArrStack itself (only when the repo changes)
+
+The Proxmox one-liner installs `/opt/arrstack` as a git clone:
+
+```bash
+cd /opt/arrstack
+git pull
+docker compose up -d
+```
+
+Only needed when the compose file or scripts change upstream — not day to day.
+(If you didn't install from a clone, just re-fetch the files or re-run the installer.)
+
+### Notes
+
+- **VPN users:** nothing extra — `COMPOSE_FILE` in `.env` means every
+  `docker compose` command already includes the gluetun overlay.
+- **Rollback:** if a `:latest` image regresses, pin that service to a known-good
+  tag (e.g. `image: lscr.io/linuxserver/sonarr:4.0.9`) and `docker compose up -d`.
+- **Back up first:** the config volumes are the only state worth keeping —
+  `tar czf arrstack-config.tgz -C "$CONFIG_ROOT" .` before a big jump.
+- **Hands-off auto-updates:** add a [Watchtower](https://containrrr.dev/watchtower/)
+  container to pull + recreate on a schedule — trades control for convenience.
 
 ---
 
