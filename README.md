@@ -53,11 +53,13 @@ docker compose up -d
 | Jellyseerr | 5055 | Requests (feeds Sonarr/Radarr; talks to Jellyfin/Plex/Emby) |
 | Caddy | 80/443 | Optional reverse proxy for `http://<app>.home` names |
 | gluetun | — | **Optional** VPN sidecar; routes qBittorrent through WireGuard/OpenVPN |
+| Jellyfin | 8096 | **Optional** media server, reading the library off local disk |
 
 All apps are official **[LinuxServer.io](https://www.linuxserver.io/)** images
-(Jellyseerr uses the maintained `seerr-team/seerr` image). There is no separate
-media server here — ArrStack is happy to feed an **external Jellyfin/Plex** (see
-the Caddyfile for a `jellyfin.home` example).
+(Jellyseerr uses the maintained `seerr-team/seerr` image). The media server is
+**opt-in**: by default ArrStack feeds an **external Jellyfin/Plex/Emby**, or you
+can run [Jellyfin in the stack](#jellyfin-in-the-stack-optional) so it reads the
+library from the same disk the *arr apps import to — no network share involved.
 
 > **Replaces Jackett.** Prowlarr is the modern indexer manager and supersedes
 > Jackett for every *arr app, so Jackett is not included.
@@ -132,6 +134,99 @@ Provider-specific values live in the [gluetun wiki](https://github.com/qdm12/glu
 
 ---
 
+## Jellyfin in the stack (optional)
+
+By default there's no media server here. If yours lives on another box and
+reaches the library over SMB/NFS, that share is the most fragile part of the
+setup — it drops, and playback dies mid-episode. Running Jellyfin **in the
+stack** removes that layer entirely: it reads `/data/media` from the same local
+bind mount the *arr apps write to.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.jellyfin.yml up -d
+```
+
+…or set it in `.env` so plain `docker compose up -d` picks it up:
+
+```ini
+COMPOSE_FILE=docker-compose.yml:docker-compose.jellyfin.yml
+```
+
+Stacking with the VPN overlay is fine — they touch different services:
+
+```ini
+COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml:docker-compose.jellyfin.yml
+```
+
+The Proxmox installer offers it too: `--jellyfin`, or the whiptail prompt.
+
+Then open `http://<host-ip>:8096`, run the setup wizard, and add libraries
+pointing at **`/data/media/movies`**, **`/data/media/tv`**, `/data/media/music`.
+The library is mounted **read-only** (Jellyfin keeps its metadata and artwork in
+`/config`), so deleting from the Jellyfin UI won't work — drop the `:ro` in the
+overlay if you want that.
+
+Transcodes are written to a **tmpfs at `/transcode`** (RAM, not disk) — set that
+path in *Dashboard → Playback → Transcode path*, and size it with
+`JELLYFIN_TRANSCODE_TMPFS_SIZE` in `.env`.
+
+### Hardware transcoding
+
+Without a GPU, transcoding is CPU-only. Direct play is unaffected — most clients
+just play the file — but expect roughly one 1080p transcode on a modest box, and
+4K HDR tonemapping is out of reach. To fix that, uncomment the `devices:` block
+in `docker-compose.jellyfin.yml`:
+
+```yaml
+devices:
+  - /dev/dri:/dev/dri
+```
+
+then enable VAAPI (Intel/AMD) or QSV in *Dashboard → Playback*.
+
+- **Plain Docker host:** that's all. Check the device exists with `ls /dev/dri`.
+- **Proxmox LXC:** the host must pass the GPU into the CT first. An **unprivileged
+  container shares the iGPU with the host and other guests** — unlike a VM,
+  which needs it passed through exclusively. Add to `/etc/pve/lxc/<ctid>.conf`
+  on the **host**, then restart the CT:
+
+  ```ini
+  lxc.cgroup2.devices.allow: c 226:* rwm
+  lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
+  ```
+
+  The in-CT user also needs to be in the group owning `/dev/dri/renderD128`.
+  Check `ls -l /dev/dri` inside the CT: if the render node's GID doesn't match a
+  group your `PUID` belongs to, add `group_add: ["<gid>"]` to the jellyfin
+  service. (An unprivileged CT shifts UIDs by 100000, so the GID you see inside
+  may differ from the host's.)
+- **NVIDIA:** install the NVIDIA Container Toolkit on the host and use the
+  `deploy.resources.reservations.devices` block noted in the overlay instead.
+
+### Migrating an existing Jellyfin
+
+Your watch history, users and settings are portable — they're all in Jellyfin's
+data directory. Stop the old server, then copy its `config`, `data`, `metadata`
+(and optionally `cache`) directories into `${CONFIG_ROOT}/jellyfin/`, `chown` them
+to your `PUID:PGID`, and start the overlay. Two things to fix afterwards:
+
+1. **Library paths changed.** The old server pointed at something like
+   `/Volumes/media/TV`; edit each library to `/data/media/tv` etc. Jellyfin
+   re-matches by path, so keep the folder split the same and history survives.
+2. **Clients point at the old address.** Update the server URL in each app, or
+   set `JELLYFIN_PUBLISHED_URL` in `.env` to the new one.
+
+Starting fresh instead is fine too — you lose watch history, and metadata is
+re-scraped on first scan.
+
+### Telling the rest of the stack about it
+
+Jellyseerr's server URL becomes `http://jellyfin:8096` (container name, no port
+mapping needed — they share the `arr` network). The Caddyfile already proxies
+`http://jellyfin.home` to the container.
+
+---
+
 ## Configuration (`.env`)
 
 | Variable | Default | Notes |
@@ -141,7 +236,9 @@ Provider-specific values live in the [gluetun wiki](https://github.com/qdm12/glu
 | `TZ` | `Etc/UTC` | IANA timezone, e.g. `Pacific/Auckland` |
 | `DATA_ROOT` | `./data` | host path of the single `/data` tree |
 | `CONFIG_ROOT` | `./config` | where each app stores its config/db |
-| `COMPOSE_FILE` | — | set to enable the VPN overlay (see above) |
+| `COMPOSE_FILE` | — | colon-separated file list; enables the VPN and/or Jellyfin overlays |
+| `JELLYFIN_PUBLISHED_URL` | — | URL auto-discovery hands to clients |
+| `JELLYFIN_TRANSCODE_TMPFS_SIZE` | `2g` | size of the in-RAM transcode scratch area |
 | `VPN_SERVICE_PROVIDER` | `mullvad` | gluetun provider name |
 | `VPN_TYPE` | `wireguard` | `wireguard` or `openvpn` |
 | `WIREGUARD_PRIVATE_KEY` / `WIREGUARD_ADDRESSES` | — | WireGuard creds |
@@ -220,6 +317,7 @@ arrstack.sh              # PVE host: create LXC, storage, install Docker, deploy
 scripts/setup-storage.sh # PVE host: format ext4 disk + bind-mount into the CT
 docker-compose.yml       # the stack
 docker-compose.vpn.yml   # optional gluetun overlay (routes qBittorrent)
+docker-compose.jellyfin.yml # optional Jellyfin overlay (media server in-stack)
 .env.example             # all configuration
 caddy/Caddyfile          # reverse proxy for *.home names
 docs/SETUP.md            # the app-wiring walkthrough

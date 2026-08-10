@@ -33,9 +33,14 @@ http://jellyseerr.home {
 	reverse_proxy jellyseerr:5055
 }
 
-# Optional: give your media server a clean name too. Jellyfin/Plex usually run
-# OUTSIDE this stack, so forward by IP:port rather than container name.
-# Uncomment and set your server's address:
-# http://jellyfin.home {
-# 	reverse_proxy 192.168.1.10:8096
-# }
+# Media server. This points at the jellyfin container from the optional
+# Jellyfin overlay (docker-compose.jellyfin.yml). If you're NOT running that
+# overlay, this block is harmless — Caddy starts fine and only jellyfin.home
+# returns an error — but you can swap the upstream for an external server's
+# address instead, e.g.
+#
+#     reverse_proxy 192.168.1.10:8096
+#
+http://jellyfin.home {
+	reverse_proxy jellyfin:8096
+}

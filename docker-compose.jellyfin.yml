@@ -1,0 +1,82 @@
+##############################################################################
+# ArrStack — optional Jellyfin overlay.
+#
+# Runs the media server INSIDE the stack, reading the library straight off the
+# local ${DATA_ROOT} bind mount. No SMB/NFS share, no network filesystem to
+# drop out mid-playback — the same disk the *arr apps import to.
+#
+# Enable it by layering this file on top of the base compose file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.jellyfin.yml up -d
+#
+# …or, so `docker compose up -d` alone picks it up, set this in .env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.jellyfin.yml
+#
+# Stacking with the VPN overlay is fine — they touch different services:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.vpn.yml:docker-compose.jellyfin.yml
+#
+# Already running Jellyfin elsewhere (a Mac mini, a NAS)? See "Migrating an
+# existing Jellyfin" in the README — your watch history and users are portable.
+##############################################################################
+
+services:
+  jellyfin:
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      UMASK: ${UMASK:-002}
+      # Tells clients found via auto-discovery which URL to actually connect to.
+      # Set JELLYFIN_PUBLISHED_URL in .env to your LAN address, e.g.
+      #   http://192.168.1.50:8096   or   http://jellyfin.home
+      JELLYFIN_PublishedServerUrl: ${JELLYFIN_PUBLISHED_URL:-}
+    volumes:
+      - ${CONFIG_ROOT:-./config}/jellyfin:/config
+      # The library, READ-ONLY: Jellyfin never needs to write to it (metadata
+      # and artwork live in /config). Deleting from the Jellyfin UI won't work
+      # — drop the ":ro" if you want that.
+      - ${DATA_ROOT:-./data}/media:/data/media:ro
+      # Transcoding scratch space in RAM: keeps the churn off the disk (and off
+      # an SSD's write budget). Needs headroom — size it to your RAM.
+      - type: tmpfs
+        target: /transcode
+        tmpfs:
+          size: ${JELLYFIN_TRANSCODE_TMPFS_SIZE:-2g}
+    ports:
+      - "8096:8096"           # HTTP web UI / API — the one that matters
+      # - "8920:8920"         # HTTPS, only if you terminate TLS in Jellyfin
+      - "7359:7359/udp"       # client auto-discovery on the LAN
+      # - "1900:1900/udp"     # DLNA, only if you enable DLNA in Jellyfin
+    # ── Hardware transcoding ────────────────────────────────────────────────
+    # Without this, transcodes are CPU-only: fine for direct play, but roughly
+    # one 1080p stream on a modest box, and 4K HDR tonemapping is out of reach.
+    #
+    # Intel QuickSync / AMD VAAPI — uncomment BOTH lines below, then enable
+    # VAAPI (or QSV) in Jellyfin → Dashboard → Playback.
+    #
+    # On a plain Docker host that's all you need. On a Proxmox LXC the host
+    # also needs the device passed into the container first — see
+    # "Hardware transcoding" in the README.
+    #
+    # devices:
+    #   - /dev/dri:/dev/dri
+    #
+    # NVIDIA (NVENC) instead: install the NVIDIA Container Toolkit on the host
+    # and swap the devices block for:
+    #
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - capabilities: [gpu]
+    networks: [arr]
